@@ -35,6 +35,10 @@ const run = (s, ...a) => sql(s).run(...a);
 // A working day ends at 4 in the morning, so a late night stays together in Sales and order numbers do not restart at midnight.
 const dayOf = (d = new Date(Date.now() - 4 * 36e5)) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
+// Railway sends requests through changing machines and gives the visitor's own address in X-Real-IP.
+// Elsewhere that header could be faked, so it is only used there.
+const onRailway = !!process.env.RAILWAY_PROJECT_ID;
+const visitor = (req) => (onRailway && req.get('x-real-ip')) || req.ip;
 const hits = new Map();
 function limit(key, max, ms, count = true) {
   const now = Date.now();
@@ -75,7 +79,7 @@ const tableByCode = (code) => {
 };
 // Only someone at the table can read the code printed on its card. Wrong tries are counted so it cannot be guessed.
 function checkPin(req, table) {
-  const pin = text(req.body?.pin, 10), who = `pin:${table.id}:${req.ip}`;
+  const pin = text(req.body?.pin, 10), who = `pin:${table.id}:${visitor(req)}`;
   // Everyone on the restaurant Wi-Fi shares one address, so there is room for honest typing mistakes.
   const tries = [[`${who}:now`, 20, 9e5], [`${who}:day`, 60, 864e5]];
   if (!pin) throw new Fail(403, 'Type the 4-digit code at the bottom of the QR card on your table.', { pin: true });
@@ -188,7 +192,7 @@ function goodPassword(pw) {
 
 app.get('/api/staff/session', (req, res) => res.json({ signedIn: signedIn(req), needsSetup: !get('SELECT 1 FROM staff') }));
 app.post('/api/staff/setup', (req, res) => {
-  limit(`setup:${req.ip}`, 10, 9e5);
+  limit(`setup:${visitor(req)}`, 10, 9e5);
   if (get('SELECT 1 FROM staff')) throw new Fail(409, 'The staff account already exists. Sign in instead.');
   if (!same(req.body?.code ?? '', setupCode)) throw new Fail(403, 'That setup code is not right. It is shown where the website was started.');
   const username = text(req.body.username, 40);
@@ -198,11 +202,11 @@ app.post('/api/staff/setup', (req, res) => {
   res.json({ ok: true });
 });
 app.post('/api/staff/login', (req, res) => {
-  limit(`login:${req.ip}`, 10, 9e5);
+  limit(`login:${visitor(req)}`, 10, 9e5);
   const s = get('SELECT * FROM staff');
   const ok = s && checkPassword(s, req.body?.password) && s.username.toLowerCase() === text(req.body?.username, 40).toLowerCase();
   if (!ok) throw new Fail(401, 'The username or password is not right.');
-  hits.delete(`login:${req.ip}`);
+  hits.delete(`login:${visitor(req)}`);
   startSession(req, res);
   res.json({ ok: true });
 });
@@ -221,7 +225,7 @@ staff.post('/logout', (req, res) => {
   res.clearCookie('sid', cookieOptions(req)).json({ ok: true });
 });
 staff.post('/password', (req, res) => {
-  limit(`pw:${req.ip}`, 10, 9e5);
+  limit(`pw:${visitor(req)}`, 10, 9e5);
   const s = get('SELECT * FROM staff');
   if (!checkPassword(s, req.body?.current)) throw new Fail(403, 'Your current password is not right.');
   savePassword(s.username, goodPassword(req.body.password));
